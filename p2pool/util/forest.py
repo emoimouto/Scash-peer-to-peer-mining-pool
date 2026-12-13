@@ -359,3 +359,135 @@ class SubsetTracker(Tracker):
         if self._subset_of is not None:
             assert item_hash in self._subset_of.items
         Tracker.remove(self, item_hash)
+
+# --- Scash Self-Healing Forest Delta & SkipList Guard ---
+def _scash_clear_forest_caches(_tr):
+    for _t in (_tr, getattr(_tr, 'subset_of', None)):
+        if _t is None:
+            continue
+        _dts = getattr(_t, '_delta_trackers', None)
+        if isinstance(_dts, dict):
+            for _d in list(_dts.values()):
+                if hasattr(_d, 'deltas') and isinstance(_d.deltas, dict):
+                    _d.deltas.clear()
+        _dt1 = getattr(_t, '_delta_tracker', None)
+        if _dt1 is not None and hasattr(_dt1, 'deltas') and isinstance(_dt1.deltas, dict):
+            _dt1.deltas.clear()
+        for _sk_attr in ('get_nth_parent_hash', 'get_cumulative_weights'):
+            _sk = getattr(_t, _sk_attr, None)
+            if _sk is not None:
+                if hasattr(_sk, 'skips') and isinstance(_sk.skips, dict):
+                    _sk.skips.clear()
+                if hasattr(_sk, 'deltas') and isinstance(_sk.deltas, dict):
+                    _sk.deltas.clear()
+
+if 'TrackerSkipList' in globals() and hasattr(TrackerSkipList, '__call__'):
+    _orig_scash_tsl_call = getattr(TrackerSkipList, '_scash_orig_call', TrackerSkipList.__call__)
+    TrackerSkipList._scash_orig_call = _orig_scash_tsl_call
+    def _scash_safe_tsl_call(self, start, *args, **kwargs):
+        try:
+            return _orig_scash_tsl_call(self, start, *args, **kwargs)
+        except (AssertionError, KeyError):
+            if hasattr(self, 'skips') and isinstance(self.skips, dict):
+                self.skips.clear()
+            if hasattr(self, 'deltas') and isinstance(self.deltas, dict):
+                self.deltas.clear()
+            _tr_sl = getattr(self, 'tracker', None)
+            _scash_clear_forest_caches(_tr_sl)
+            try:
+                return _orig_scash_tsl_call(self, start, *args, **kwargs)
+            except (AssertionError, KeyError):
+                _dsl = globals().get('DistanceSkipList')
+                if _tr_sl is not None and hasattr(_tr_sl, 'items'):
+                    _items = _tr_sl.items
+                    if (_dsl is not None and isinstance(self, _dsl)) or self is getattr(_tr_sl, 'get_nth_parent_hash', None):
+                        _n = int(args[0]) if args else 0
+                        _cur = start
+                        _steps = 0
+                        while _steps < _n and _cur in _items:
+                            _nxt = getattr(_items[_cur], 'previous_hash', None)
+                            if _nxt is None or _nxt not in _items:
+                                return _cur
+                            _cur = _nxt
+                            _steps += 1
+                        return _cur
+                    if self is getattr(_tr_sl, 'get_cumulative_weights', None) and len(args) >= 2:
+                        _max_sh, _des_w = int(args[0]), int(args[1])
+                        _wmap = {}
+                        _tot_w = 0
+                        _don_w = 0
+                        _cnt = 0
+                        _cur = start
+                        while _cnt < _max_sh and _tot_w < _des_w and _cur is not None and _cur in _items:
+                            _d_cnt, _d_w, _d_tot, _d_don = self.get_delta(_cur)
+                            if _tot_w + _d_tot > _des_w:
+                                _rem_w = (_des_w - _tot_w) // 65535
+                                _denom = max(1, _d_tot // 65535)
+                                for _k, _v in _d_w.items():
+                                    _wmap[_k] = _wmap.get(_k, 0) + (_rem_w * _v // _denom)
+                                _don_w += (_rem_w * _d_don // _denom)
+                                _tot_w = _des_w
+                                _cnt += 1
+                                break
+                            for _k, _v in _d_w.items():
+                                _wmap[_k] = _wmap.get(_k, 0) + _v
+                            _tot_w += _d_tot
+                            _don_w += _d_don
+                            _cnt += 1
+                            _cur = getattr(_items[_cur], 'previous_hash', None)
+                        return _wmap, _tot_w, _don_w
+                raise
+    TrackerSkipList.__call__ = _scash_safe_tsl_call
+
+if 'AttributeDeltaTracker' in globals() and hasattr(AttributeDeltaTracker, 'get_delta'):
+    _orig_scash_adt_get_delta = getattr(AttributeDeltaTracker, '_scash_orig_get_delta', AttributeDeltaTracker.get_delta)
+    AttributeDeltaTracker._scash_orig_get_delta = _orig_scash_adt_get_delta
+    def _scash_safe_adt_get_delta(self, item, ancestor):
+        try:
+            return _orig_scash_adt_get_delta(self, item, ancestor)
+        except (AssertionError, KeyError):
+            if hasattr(self, 'deltas') and isinstance(self.deltas, dict):
+                self.deltas.clear()
+            _tr = getattr(self, '_tracker', None)
+            _scash_clear_forest_caches(_tr)
+            try:
+                return _orig_scash_adt_get_delta(self, item, ancestor)
+            except (AssertionError, KeyError):
+                if _tr is not None and hasattr(_tr, 'items') and hasattr(self, 'delta_type'):
+                    items_map = _tr.items
+                    res = self.delta_type.get_none(item)
+                    cur = item
+                    max_steps = len(items_map) + 2
+                    steps = 0
+                    while cur != ancestor and cur in items_map and steps < max_steps:
+                        sh = items_map[cur]
+                        res = res + self.delta_type(sh)
+                        cur = getattr(sh, 'previous_hash', None)
+                        steps += 1
+                    if cur != ancestor and hasattr(res, 'tail'):
+                        try:
+                            res.tail = ancestor
+                        except Exception:
+                            pass
+                    return res
+                raise
+    AttributeDeltaTracker.get_delta = _scash_safe_adt_get_delta
+
+if 'Tracker' in globals() and hasattr(Tracker, 'get_chain'):
+    _orig_scash_get_chain = getattr(Tracker, '_scash_orig_get_chain', Tracker.get_chain)
+    Tracker._scash_orig_get_chain = _orig_scash_get_chain
+    def _scash_safe_get_chain(self, start_hash, length):
+        _cur = start_hash
+        _rem = int(length) if length is not None else 0
+        if _cur is None or _rem <= 0:
+            return
+        _items = getattr(self, 'items', {})
+        if _cur not in _items:
+            _scash_clear_forest_caches(self)
+            return
+        while _rem > 0 and _cur is not None and _cur in _items:
+            _item = _items[_cur]
+            yield _item
+            _cur = getattr(_item, 'previous_hash', None)
+            _rem -= 1
+    Tracker.get_chain = _scash_safe_get_chain

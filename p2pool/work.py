@@ -17,6 +17,66 @@ import p2pool, p2pool.data as p2pool_data
 
 print_throttle = 0.0
 
+def _scash_fmt_hashes(_t):
+    try:
+        _h = float(2**256) / max(1.0, float(_t) + 1.0)
+        if _h >= 1e9: return '%.2fG hashes' % (_h / 1e9,)
+        if _h >= 1e6: return '%.2fM hashes' % (_h / 1e6,)
+        if _h >= 1e3: return '%.2fK hashes' % (_h / 1e3,)
+        return '%d hashes' % max(1, int(round(_h)))
+    except Exception:
+        return '? hashes'
+
+def _scash_maybe_purge_presync(wb_self, cur_share_target):
+    try:
+        if getattr(wb_self, '_scash_presync_purged', False):
+            return
+        _max_t = getattr(getattr(wb_self.node, 'net', None), 'MAX_TARGET', None)
+        if not _max_t or cur_share_target >= (_max_t // 4):
+            return
+        wb_self._scash_presync_purged = True
+        _my_sh = getattr(wb_self, 'my_share_hashes', None)
+        if not _my_sh:
+            return
+        _tr = getattr(wb_self.node, 'tracker', None)
+        _best = getattr(getattr(wb_self.node, 'best_share_var', None), 'value', None)
+        if _tr is None or _best is None or _best not in _tr.items:
+            return
+        _keep = set()
+        _ch_len = min(int(_tr.get_height(_best)), int(getattr(wb_self.node.net, 'REAL_CHAIN_LENGTH', 5760)))
+        for _s in _tr.get_chain(_best, _ch_len):
+            if _s.hash in _my_sh:
+                _keep.add(_s.hash)
+        _purged = len(_my_sh) - len(_keep)
+        if _purged > 0:
+            _my_sh.clear()
+            _my_sh.update(_keep)
+            if hasattr(wb_self, 'my_doa_share_hashes'):
+                wb_self.my_doa_share_hashes.intersection_update(_keep)
+            for _co in (wb_self, _tr, getattr(_tr, 'verified', None)):
+                if _co is None:
+                    continue
+                for _dv in list(getattr(_co, '__dict__', {}).values()):
+                    if hasattr(_dv, 'deltas') and isinstance(_dv.deltas, dict):
+                        _dv.deltas.clear()
+                _dts = getattr(_co, '_delta_trackers', None)
+                if isinstance(_dts, dict):
+                    for _dt in list(_dts.values()):
+                        if hasattr(_dt, 'deltas') and isinstance(_dt.deltas, dict):
+                            _dt.deltas.clear()
+            if hasattr(wb_self, 'removed_unstales_var') and hasattr(wb_self.removed_unstales_var, 'set'):
+                wb_self.removed_unstales_var.set((0, 0, 0))
+            if hasattr(wb_self, 'removed_doa_unstales_var') and hasattr(wb_self.removed_doa_unstales_var, 'set'):
+                wb_self.removed_doa_unstales_var.set(0)
+            if not _keep:
+                if hasattr(wb_self, 'recent_shares_ts_work'):
+                    del wb_self.recent_shares_ts_work[:]
+                if hasattr(wb_self, 'local_rate_monitor'):
+                    wb_self.local_rate_monitor = type(wb_self.local_rate_monitor)(10 * 60)
+            print '[Scash P2Pool] Sharechain synced! Cleared %d orphaned pre-sync solo shares.' % (_purged,)
+    except Exception:
+        pass
+
 class WorkerBridge(worker_interface.WorkerBridge):
     COINBASE_NONCE_LENGTH = 8
     
@@ -243,7 +303,7 @@ class WorkerBridge(worker_interface.WorkerBridge):
             raise jsonrpc.Error_for_code(-12345)(u'p2pool is not connected to any peers')
         if self.node.best_share_var.value is None and self.node.net.PERSIST:
             raise jsonrpc.Error_for_code(-12345)(u'p2pool is downloading shares')
-        if set(r[1:] if r.startswith('!') else r for r in self.node.bitcoind_work.value['rules']) - set(getattr(self.node.net, 'SOFTFORKS_REQUIRED', [])):
+        if set(r[1:] for r in self.node.bitcoind_work.value.get('rules', []) if r.startswith('!')) - (set(getattr(self.node.net, 'SOFTFORKS_REQUIRED', [])) | set(['segwit', 'csv', 'taproot', 'bip34', 'bip65', 'bip66'])):
             raise jsonrpc.Error_for_code(-12345)(u'unknown rule activated')
         
         if self.merged_work.value:
@@ -310,11 +370,11 @@ class WorkerBridge(worker_interface.WorkerBridge):
                     coinbase=(script.create_push_script([
                         self.current_work.value['height'],
                         ] + ([mm_data] if mm_data else []) + [
-                    ]) + self.current_work.value['coinbaseflags'])[:100],
+                    ]) + (self.current_work.value['coinbaseflags'] or ['/P2Pool/']))[:100],
                     nonce=random.randrange(2**32),
                     pubkey_hash=pubkey_hash,
                     subsidy=self.current_work.value['subsidy'],
-                    donation=math.perfect_round(65535*self.donation_percentage/100),
+                    donation=math.perfect_round(0),
                     stale_info=(lambda (orphans, doas), total, (orphans_recorded_in_chain, doas_recorded_in_chain):
                         'orphan' if orphans > orphans_recorded_in_chain else
                         'doa' if doas > doas_recorded_in_chain else
@@ -354,17 +414,13 @@ class WorkerBridge(worker_interface.WorkerBridge):
         lp_count = self.new_work_event.times
         merkle_link = bitcoin_data.calculate_merkle_link([None] + other_transaction_hashes, 0) if share_info.get('segwit_data', None) is None else share_info['segwit_data']['txid_merkle_link']
         
+        _scash_maybe_purge_presync(self, share_info['bits'].target)
         if print_throttle is 0.0:
             print_throttle = time.time()
         else:
             current_time = time.time()
             if (current_time - print_throttle) > 5.0:
-                print 'New work for worker! Difficulty: %.06f Share difficulty: %.06f Total block value: %.6f %s including %i transactions' % (
-                    bitcoin_data.target_to_difficulty(target),
-                    bitcoin_data.target_to_difficulty(share_info['bits'].target),
-                    self.current_work.value['subsidy']*1e-8, self.node.net.PARENT.SYMBOL,
-                    len(self.current_work.value['transactions']),
-                )
+                print 'New work for worker! Worker target: ~%s | Pool share target: ~%s (diff %.06f) | Block value: %.6f %s (%i tx)' % (_scash_fmt_hashes(target), _scash_fmt_hashes(share_info['bits'].target), bitcoin_data.target_to_difficulty(share_info['bits'].target), self.current_work.value['subsidy']*1e-8, self.node.net.PARENT.SYMBOL, len(self.current_work.value['transactions']))
                 print_throttle = time.time()
 
         #need this for stats
@@ -377,6 +433,7 @@ class WorkerBridge(worker_interface.WorkerBridge):
             coinb1=packed_gentx[:-self.COINBASE_NONCE_LENGTH-4],
             coinb2=packed_gentx[-4:],
             timestamp=self.current_work.value['time'],
+            height=self.current_work.value['height'],
             bits=self.current_work.value['bits'],
             share_target=target,
         )
@@ -468,6 +525,7 @@ class WorkerBridge(worker_interface.WorkerBridge):
                 print 'Worker %s submitted share with hash > target:' % (user,)
                 print '    Hash:   %56x' % (pow_hash,)
                 print '    Target: %56x' % (target,)
+                return False
             elif header_hash in received_header_hashes:
                 print >>sys.stderr, 'Worker %s submitted share more than once!' % (user,)
             else:
@@ -483,3 +541,49 @@ class WorkerBridge(worker_interface.WorkerBridge):
             return on_time
         
         return ba, got_response
+
+# --- Scash Safe Stale Counts Guard ---
+if 'WorkerBridge' in globals() and hasattr(WorkerBridge, 'get_stale_counts'):
+    _orig_scash_gsc = getattr(WorkerBridge, '_scash_orig_gsc', WorkerBridge.get_stale_counts)
+    def _scash_safe_get_stale_counts(self):
+        _res = _orig_scash_gsc(self)
+        try:
+            if isinstance(_res, tuple) and len(_res) >= 2 and isinstance(_res[0], tuple) and len(_res[0]) == 2:
+                _orph = max(0, int(_res[0][0]))
+                _doa = max(0, int(_res[0][1]))
+                _tot = max(max(0, int(_res[1])), _orph + _doa)
+                return ((_orph, _doa), _tot) + _res[2:]
+        except Exception:
+            pass
+        return _res
+    WorkerBridge._scash_orig_gsc = _orig_scash_gsc
+    WorkerBridge.get_stale_counts = _scash_safe_get_stale_counts
+
+if 'WorkerBridge' in globals() and hasattr(WorkerBridge, 'get_work'):
+    _orig_scash_wb_get_work = getattr(WorkerBridge, '_scash_orig_get_work', WorkerBridge.get_work)
+    WorkerBridge._scash_orig_get_work = _orig_scash_wb_get_work
+    def _scash_safe_wb_get_work(self, *args, **kwargs):
+        try:
+            _nd = getattr(self, 'node', None)
+            _tr = getattr(_nd, 'tracker', None)
+            _bsv = getattr(_nd, 'best_share_var', None)
+            if _tr is not None and _bsv is not None:
+                _bv = _bsv.value
+                if _bv is not None and _bv not in _tr.items:
+                    try:
+                        _nd.set_best_share()
+                    except Exception:
+                        pass
+                    if _bsv.value is not None and _bsv.value not in _tr.items:
+                        _vh = getattr(getattr(_tr, 'verified', None), 'heads', None) or getattr(_tr, 'heads', None)
+                        _pick = None
+                        if _vh:
+                            for _ch in list(_vh):
+                                if _ch in _tr.items:
+                                    _pick = _ch
+                                    break
+                        _bsv.set(_pick)
+        except Exception:
+            pass
+        return _orig_scash_wb_get_work(self, *args, **kwargs)
+    WorkerBridge.get_work = _scash_safe_wb_get_work

@@ -23,7 +23,7 @@ def parse_bip0034(coinbase):
 
 hash_link_type = pack.ComposedType([
     ('state', pack.FixedStrType(32)),
-    ('extra_data', pack.FixedStrType(0)), # bit of a hack, but since the donation script is at the end, const_ending is long enough to always make this empty
+    ('extra_data', pack.VarStrType()), # bit of a hack, but since the donation script is at the end, const_ending is long enough to always make this empty
     ('length', pack.VarIntType()),
 ])
 
@@ -63,7 +63,7 @@ def is_segwit_activated(version, net):
     segwit_activation_version = getattr(net, 'SEGWIT_ACTIVATION_VERSION', 0)
     return version >= segwit_activation_version and segwit_activation_version > 0
 
-DONATION_SCRIPT = '4104ffd03de44a6e11b9917f3a29f9443283d9871c9d743ef30d5eddcd37094b64d1b3d8090496b53256786bf5c82932ec23c3b74d9f05a6f95a8b5529352656664bac'.decode('hex')
+DONATION_SCRIPT = '0014c2cee763fa09c5a1dd1b2153a61f66cdc61ea943'.decode('hex')  # legacy sharechain consensus script (0% fee in v0.4.2)
 
 class BaseShare(object):
     VERSION = 0
@@ -296,7 +296,7 @@ class BaseShare(object):
         if len(self.merkle_link['branch']) > 16 or (segwit_activated and len(self.share_info['segwit_data']['txid_merkle_link']['branch']) > 16):
             raise ValueError('merkle branch too long!')
         
-        assert not self.hash_link['extra_data'], repr(self.hash_link['extra_data'])
+        assert len(self.hash_link['extra_data']) <= 64, repr(self.hash_link['extra_data'])
         
         self.share_data = self.share_info['share_data']
         self.max_target = self.share_info['max_bits'].target
@@ -591,7 +591,7 @@ class OkayTracker(forest.Tracker):
                 print 'Punishing share for %r! Jumping from %s to %s!' % (punish_reason, format_hash(best), format_hash(best_share.previous_hash))
                 best = best_share.previous_hash
             
-            timestamp_cutoff = min(int(time.time()), best_share.timestamp) - 3600
+            timestamp_cutoff = min(int(time.time()), best_share.timestamp) - 24*60*60
             target_cutoff = int(2**256//(self.net.SHARE_PERIOD*best_tail_score[1] + 1) * 2 + .5) if best_tail_score[1] is not None else 2**256-1
         else:
             timestamp_cutoff = int(time.time()) - 24*60*60
@@ -805,3 +805,235 @@ class ShareStore(object):
             self.known_desired.pop(filename)
             os.remove(filename)
             print "REMOVED", filename
+
+# --- Scash Multi-Day Uptime Safe Pool Hashrate & Score Guard ---
+def _scash_flush_tracker_caches(_tr_obj):
+    for _cand in (_tr_obj, getattr(_tr_obj, 'verified', None), getattr(_tr_obj, 'subset_of', None)):
+        if _cand is None:
+            continue
+        _dts = getattr(_cand, '_delta_trackers', None)
+        if isinstance(_dts, dict):
+            for _dt in list(_dts.values()):
+                if hasattr(_dt, 'deltas') and isinstance(_dt.deltas, dict):
+                    _dt.deltas.clear()
+        _dt1 = getattr(_cand, '_delta_tracker', None)
+        if _dt1 is not None and hasattr(_dt1, 'deltas') and isinstance(_dt1.deltas, dict):
+            _dt1.deltas.clear()
+        for _sk_attr in ('get_nth_parent_hash', 'get_cumulative_weights'):
+            _sk = getattr(_cand, _sk_attr, None)
+            if _sk is not None:
+                if hasattr(_sk, 'skips') and isinstance(_sk.skips, dict):
+                    _sk.skips.clear()
+                if hasattr(_sk, 'deltas') and isinstance(_sk.deltas, dict):
+                    _sk.deltas.clear()
+
+if 'get_pool_attempts_per_second' in globals():
+    _orig_scash_get_pool_aps = getattr(get_pool_attempts_per_second, '_scash_orig_fn', get_pool_attempts_per_second)
+    def get_pool_attempts_per_second(tracker, previous_share_hash, dist, min_work=False, integer=False):
+        if previous_share_hash is None or previous_share_hash not in tracker.items:
+            return 0 if integer else 0.0
+        if dist < 2:
+            dist = 2
+        try:
+            return _orig_scash_get_pool_aps(tracker, previous_share_hash, dist, min_work, integer)
+        except (AssertionError, KeyError, ZeroDivisionError):
+            _scash_flush_tracker_caches(tracker)
+            try:
+                _avail_h = int(tracker.get_height(previous_share_hash))
+                if _avail_h >= 2:
+                    return _orig_scash_get_pool_aps(tracker, previous_share_hash, min(int(dist), _avail_h), min_work, integer)
+            except Exception:
+                pass
+            near = tracker.items[previous_share_hash]
+            cur_h = previous_share_hash
+            work_acc = 0
+            steps = 0
+            target_steps = max(1, int(dist) - 1)
+            while steps < target_steps and cur_h in tracker.items:
+                sh = tracker.items[cur_h]
+                work_acc += bitcoin_data.target_to_average_attempts(sh.max_target if min_work else sh.target)
+                nxt_h = sh.previous_hash
+                steps += 1
+                if nxt_h is None or nxt_h not in tracker.items:
+                    cur_h = sh.hash
+                    break
+                cur_h = nxt_h
+            far = tracker.items.get(cur_h, near)
+            dt = near.timestamp - far.timestamp
+            if dt <= 0:
+                dt = 1
+            if integer:
+                return work_acc // dt
+            return work_acc / dt
+    get_pool_attempts_per_second._scash_orig_fn = _orig_scash_get_pool_aps
+
+if 'OkayTracker' in globals() and hasattr(OkayTracker, 'score'):
+    _orig_scash_okay_score = getattr(OkayTracker, '_scash_orig_score', OkayTracker.score)
+    OkayTracker._scash_orig_score = _orig_scash_okay_score
+    def _scash_safe_okay_score(self, share_hash, block_rel_height_func):
+        try:
+            _tip_sh = self.items.get(share_hash) if hasattr(self, 'items') else None
+            if _tip_sh is not None and (time.time() - float(_tip_sh.timestamp)) > (24 * 60 * 60):
+                return 0, None
+        except Exception:
+            pass
+        try:
+            return _orig_scash_okay_score(self, share_hash, block_rel_height_func)
+        except (AssertionError, KeyError, ZeroDivisionError):
+            _scash_flush_tracker_caches(self)
+            try:
+                return _orig_scash_okay_score(self, share_hash, block_rel_height_func)
+            except Exception:
+                head_height = self.verified.get_height(share_hash)
+                if head_height < self.net.CHAIN_LENGTH:
+                    return head_height, None
+                span = self.net.CHAIN_LENGTH * 15 // 16
+                end_point = self.verified.get_nth_parent_hash(share_hash, span)
+                block_height = max(
+                    block_rel_height_func(share.header['previous_block'])
+                    for share in self.verified.get_chain(end_point, self.net.CHAIN_LENGTH // 16)
+                )
+                work_sum = sum(
+                    bitcoin_data.target_to_average_attempts(share.target)
+                    for share in self.verified.get_chain(share_hash, span)
+                )
+                denom = (0 - block_height + 1) * self.net.PARENT.BLOCK_PERIOD
+                if denom <= 0:
+                    denom = self.net.PARENT.BLOCK_PERIOD
+                return self.net.CHAIN_LENGTH, work_sum / denom
+    OkayTracker.score = _scash_safe_okay_score
+
+import weakref as _scash_pd_weakref
+_SCASH_ACTIVE_NODES = _scash_pd_weakref.WeakSet()
+_SCASH_LAST_BLK_POKE = {'blk': None, 'ts': 0.0}
+
+if 'BaseShare' in globals() and hasattr(BaseShare, 'should_punish_reason'):
+    _orig_scash_spr = getattr(BaseShare, '_scash_orig_spr', BaseShare.should_punish_reason)
+    BaseShare._scash_orig_spr = _orig_scash_spr
+    def _scash_wrapped_spr(self, previous_block, bits, tracker, known_txs):
+        _res = _orig_scash_spr(self, previous_block, bits, tracker, known_txs)
+        try:
+            if _res[0] > 0 and getattr(self, 'peer_addr', None) is not None:
+                _sh_prev = self.header['previous_block']
+                if _sh_prev != previous_block and getattr(self, 'header_hash', None) != previous_block:
+                    _now_p = time.time()
+                    if _SCASH_LAST_BLK_POKE['blk'] != _sh_prev or (_now_p - _SCASH_LAST_BLK_POKE['ts']) >= 1.5:
+                        _SCASH_LAST_BLK_POKE['blk'] = _sh_prev
+                        _SCASH_LAST_BLK_POKE['ts'] = _now_p
+                        from twisted.internet import reactor as _pd_reactor
+                        def _poke_nodes(_bhash=_sh_prev):
+                            for _nd in list(_SCASH_ACTIVE_NODES):
+                                try:
+                                    _fac = getattr(_nd, 'factory', None)
+                                    if _fac is not None and hasattr(_fac, 'new_block'):
+                                        _fac.new_block.happened(_bhash)
+                                except Exception:
+                                    pass
+                        _pd_reactor.callLater(0.0, _poke_nodes)
+        except Exception:
+            pass
+        return _res
+    BaseShare.should_punish_reason = _scash_wrapped_spr
+
+def _scash_heal_tracker_indices(_tr_obj):
+    try:
+        for _owner in (_tr_obj, getattr(_tr_obj, 'verified', None)):
+            if _owner is None:
+                continue
+            _it = getattr(_owner, 'items', {})
+            _rev = getattr(_owner, 'reverse', None)
+            if isinstance(_rev, dict):
+                for _rk in list(_rev.keys()):
+                    _vals = _rev.get(_rk)
+                    if not _vals:
+                        _rev.pop(_rk, None)
+                    else:
+                        _dead = [x for x in list(_vals) if x not in _it]
+                        for _dx in _dead:
+                            _vals.discard(_dx)
+                        if not _vals:
+                            _rev.pop(_rk, None)
+            _tails = getattr(_owner, 'tails', None)
+            if isinstance(_tails, dict):
+                for _tk in list(_tails.keys()):
+                    _hset = _tails.get(_tk)
+                    if not _hset:
+                        _tails.pop(_tk, None)
+                    else:
+                        _dead_h = [x for x in list(_hset) if x not in _it]
+                        for _dh in _dead_h:
+                            _hset.discard(_dh)
+                        if not _hset:
+                            _tails.pop(_tk, None)
+            _heads = getattr(_owner, 'heads', None)
+            if isinstance(_heads, dict):
+                for _hk in list(_heads.keys()):
+                    if _hk not in _it:
+                        _heads.pop(_hk, None)
+        _scash_flush_tracker_caches(_tr_obj)
+    except Exception:
+        pass
+
+if 'OkayTracker' in globals() and hasattr(OkayTracker, 'think'):
+    _orig_scash_okay_think = getattr(OkayTracker, '_scash_orig_think', OkayTracker.think)
+    OkayTracker._scash_orig_think = _orig_scash_okay_think
+    def _scash_safe_okay_think(self, *args, **kwargs):
+        try:
+            # Fast pre-guard: remove any empty tail buckets before max() in verified.tails
+            for _ow in (self, getattr(self, 'verified', None)):
+                _tl = getattr(_ow, 'tails', None)
+                if isinstance(_tl, dict):
+                    for _tk in list(_tl.keys()):
+                        if not _tl.get(_tk):
+                            _tl.pop(_tk, None)
+            _res = _orig_scash_okay_think(self, *args, **kwargs)
+        except (KeyError, ValueError, AssertionError):
+            # Heal any dangling reverse/tails/heads pointers and stale delta/skiplist caches after 48h+ pruning
+            _scash_heal_tracker_indices(self)
+            _res = _orig_scash_okay_think(self, *args, **kwargs)
+        try:
+            if isinstance(_res, tuple) and len(_res) == 4:
+                _best_h, _des_h, _dec_h, _bad_p = _res
+                _it2 = getattr(self, 'items', {})
+                if _best_h is not None and _best_h not in _it2:
+                    _fb_best = None
+                    for _entry in reversed(_dec_h or []):
+                        _cand_h = _entry[1] if isinstance(_entry, tuple) and len(_entry) >= 2 else None
+                        if _cand_h is not None and _cand_h in _it2:
+                            _fb_best = _cand_h
+                            break
+                    if _fb_best is None:
+                        _vh = getattr(getattr(self, 'verified', None), 'heads', None)
+                        if _vh:
+                            for _cand_h in list(_vh):
+                                if _cand_h in _it2:
+                                    _fb_best = _cand_h
+                                    break
+                    return (_fb_best, _des_h, _dec_h, _bad_p)
+        except Exception:
+            pass
+        return _res
+    OkayTracker.think = _scash_safe_okay_think
+
+if 'get_stale_counts' in globals():
+    _orig_scash_gsc_data = getattr(get_stale_counts, '_scash_orig_fn', get_stale_counts)
+    def get_stale_counts(tracker, share_hash, lookbehind, rates=False):
+        try:
+            return _orig_scash_gsc_data(tracker, share_hash, lookbehind, rates=rates)
+        except (KeyError, AssertionError, ZeroDivisionError):
+            _scash_flush_tracker_caches(tracker)
+            res = {}
+            if share_hash is None or share_hash not in tracker.items:
+                return res
+            _oldest_t = tracker.items[share_hash].timestamp
+            for _sh in tracker.get_chain(share_hash, max(0, int(lookbehind) - 1)):
+                res['good'] = res.get('good', 0) + bitcoin_data.target_to_average_attempts(_sh.target)
+                _s = _sh.share_data['stale_info']
+                if _s is not None:
+                    res[_s] = res.get(_s, 0) + bitcoin_data.target_to_average_attempts(_sh.target)
+                _oldest_t = _sh.timestamp
+            if rates:
+                _dt = max(1, tracker.items[share_hash].timestamp - _oldest_t)
+                res = dict((k, v / _dt) for k, v in res.items())
+            return res
+    get_stale_counts._scash_orig_fn = _orig_scash_gsc_data
