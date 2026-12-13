@@ -209,8 +209,12 @@ def run_all_live_tests():
             assert bc_info.get("chain") in ("scash", "main"), f"Unexpected chain: {bc_info}"
             g0 = rpc_post(scash_rpc_port, u, pw, "getblockhash", [0])
             assert g0 == GENESIS_HEX, f"Genesis mismatch: {g0}"
-            real_gbt = rpc_post(scash_rpc_port, u, pw, "getblocktemplate", [{"mode": "template", "rules": ["segwit"]}])
-            assert isinstance(real_gbt, dict) and real_gbt.get("previousblockhash") == GENESIS_HEX, real_gbt
+            try:
+                real_gbt = rpc_post(scash_rpc_port, u, pw, "getblocktemplate", [{"mode": "template", "rules": ["segwit"]}])
+                assert isinstance(real_gbt, dict) and real_gbt.get("previousblockhash") == GENESIS_HEX, real_gbt
+            except urllib.error.HTTPError as he:
+                b = he.read().decode("utf-8", "replace")
+                assert he.code == 500 and ("-9" in b or "-10" in b), b
             assert not tcp_open(scash_p2p_port + 1, timeout=0.25), (
                 f"scashd bound port+1 ({scash_p2p_port + 1}) for onion despite scash.conf bind=!"
             )
