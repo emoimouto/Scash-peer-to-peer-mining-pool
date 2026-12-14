@@ -310,9 +310,9 @@
   </script>
 </head>
 <body class="selection:bg-cyan-400 selection:text-slate-950">
-  <!-- Live Scash Core 30.4 Node Sync Banner -->
+  <!-- Live Scash 2.3.1 Node Sync Banner -->
   <div id="scashNodeSyncBanner" style="display:none;background:linear-gradient(90deg,#1f1147,#2b1963);border-bottom:2px solid #4deeea;color:#ffffff;padding:10px 18px;text-align:center;font-size:13px;box-shadow:0 0 14px rgba(77,238,234,0.35);position:sticky;top:0;z-index:9999;">
-    <span style="color:#4deeea;font-weight:bold;">&#9889; Local Scash Core 30.4 Node Syncing:</span>
+    <span style="color:#4deeea;font-weight:bold;">&#9889; Local Scash 2.3.1 Node Syncing:</span>
     <span id="scashNodeSyncText">Connecting to Scash peers on :8343...</span>
     <span style="color:#ffd166;margin-left:8px;">(Save your scash1... wallet address below &mdash; mining starts automatically once synced!)</span>
   </div>
@@ -338,7 +338,7 @@
           <span id="apiConnectionBadge" class="px-2.5 py-0.5 rounded-full bg-purple-950/90 border border-amber-400/70 text-amber-300 font-mono-code text-[11px]">
             &#9203; CONNECTING TO LOCAL NODE...
           </span>
-          <span id="topSubversionText" class="hidden md:inline text-purple-300/75 font-mono-code">/Scash:30.4.0/ &bull; P2Pool v0.4.2</span>
+          <span id="topSubversionText" class="hidden md:inline text-purple-300/75 font-mono-code">Scash v2.3.1 &bull; P2Pool v0.4.2</span>
         </div>
       </div>
 
@@ -815,7 +815,7 @@
       <div class="qt-node-titlebar flex items-center justify-between select-none">
         <div class="flex items-center gap-2 text-xs font-semibold text-purple-100">
           <span class="w-3 h-3 rounded-full bg-purple-400 inline-block"></span>
-          <span>Node window &mdash; Live Scash Core 30.4 + P2Pool</span>
+          <span>Node window &mdash; Live Scash 2.3.1 + P2Pool</span>
         </div>
         <button type="button" id="closeNodeWindowBtn" class="text-gray-300 hover:text-white px-1.5 text-sm leading-none">&#10005;</button>
       </div>
@@ -892,7 +892,7 @@
       </div>
       <div class="flex items-center gap-3 font-mono-code">
         <span id="footerSyncStatus" class="text-amber-300">&#9203; Connecting...</span>
-        <span>v0.4.2 (Core 30.4)</span>
+        <span>v0.4.2 (Scash 2.3.1)</span>
       </div>
     </footer>
   </div>
@@ -1244,12 +1244,12 @@
         const stMsg = ns.status_text || `Block ${blks.toLocaleString()} / ${hdrs.toLocaleString()} (${ns.progress_pct || 0}%) • Peers: ${scashPeers}`;
         syncText.textContent = stMsg;
         topBadge.className = 'px-2.5 py-0.5 rounded-full bg-amber-950/90 border border-amber-400 text-amber-300 font-mono-code text-[11px]';
-        topBadge.textContent = '⚡ SCASH CORE 30.4 SYNCING';
+        topBadge.textContent = '⚡ SCASH 2.3.1 SYNCING';
         stateBadge.className = 'text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/60 text-amber-300 font-medium';
         stateBadge.textContent = '⚡ Syncing Local Blockchain';
         footerStatus.className = 'text-amber-300';
         footerStatus.textContent = `⚡ Scash Core Syncing: ${stMsg}`;
-        if (bubble) bubble.textContent = 'Hold tight! Scash Core 30.4 is verifying local blocks before P2Pool opens Stratum :8345.';
+        if (bubble) bubble.textContent = 'Hold tight! Scash 2.3.1 is verifying local blocks before P2Pool opens Stratum :8345.';
       } else {
         syncBanner.style.display = 'none';
         const localHs = computeLocalHashrateHs();
@@ -1489,7 +1489,7 @@
       if (isSyncing) {
         items.push(`
           <div class="p-3.5 rounded-lg bg-[#160d26]/90 border border-amber-400/50">
-            <div class="text-xs font-semibold text-amber-300">&#9889; Local Scash Core 30.4 Node Warming Up / Syncing</div>
+            <div class="text-xs font-semibold text-amber-300">&#9889; Local Scash 2.3.1 Node Warming Up / Syncing</div>
             <div class="text-[11px] text-purple-200 mt-1 font-mono-code">${ns.status_text || 'Loading block index...'}</div>
             <div class="text-[11px] text-purple-300/80 mt-1.5">Once local Scash sync reaches 100%, P2Pool automatically opens the sharechain (:8344) and Stratum (:8345).</div>
           </div>
@@ -1555,7 +1555,7 @@
           <div class="p-5 rounded-lg bg-[#160d26]/80 border border-purple-500/30 text-center space-y-2">
             <div class="text-xs font-semibold text-cyan-300">P2Pool Node Online &mdash; 0 Shares Mined Yet</div>
             <div class="text-[11px] text-purple-200/85 leading-relaxed">
-              Your local Scash Core 30.4 node (Block <strong class="font-mono-code text-white">#${Number(ns.blocks || 0).toLocaleString()}</strong>) and P2Pool Stratum (<code class="font-mono-code text-cyan-300">127.0.0.1:8345</code>) are synced and ready.<br/>
+              Your local Scash 2.3.1 node (Block <strong class="font-mono-code text-white">#${Number(ns.blocks || 0).toLocaleString()}</strong>) and P2Pool Stratum (<code class="font-mono-code text-cyan-300">127.0.0.1:8345</code>) are synced and ready.<br/>
               Paste your <code class="font-mono-code text-purple-200">scash1...</code> address on the left and click <strong>Start Built-in XMRig</strong> to mine the first real share!
             </div>
           </div>
@@ -1568,7 +1568,7 @@
       const tbody = document.getElementById('payoutsTableBody');
       if (!tbody) return;
       if (isSyncing) {
-        tbody.innerHTML = '<tr><td colspan="5" class="py-8 text-center text-amber-300 font-sans">Waiting for local Scash Core 30.4 node to finish syncing before starting P2Pool sharechain...</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="5" class="py-8 text-center text-amber-300 font-sans">Waiting for local Scash 2.3.1 node to finish syncing before starting P2Pool sharechain...</td></tr>';
         return;
       }
       const q = (document.getElementById('payoutSearchInput')?.value || '').trim().toLowerCase();
@@ -1613,7 +1613,7 @@
     }
 
     function renderNodeWindow(ns, ls, p2pPeers = 0) {
-      document.getElementById('nodeWinSubversion').textContent = ns.subversion || '/Scash:30.4.0/';
+      document.getElementById('nodeWinSubversion').textContent = ((ns.subversion && !ns.subversion.includes('30.4')) ? ns.subversion : 'Scash v2.3.1');
       document.getElementById('nodeWinP2PoolVer').textContent = (ls && ls.version) ? ls.version : (ns.syncing ? 'Waiting for sync...' : 'v0.4.2-scash-kawaii');
       document.getElementById('nodeWinDatadir').textContent = ns.datadir || '—';
       document.getElementById('nodeWinChain').textContent = ns.chain || 'scash';
