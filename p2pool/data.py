@@ -73,12 +73,13 @@ class BaseShare(object):
     MAX_BLOCK_WEIGHT = 4000000
     MAX_NEW_TXS_SIZE = 50000
 
-    small_block_header_type = pack.ComposedType([
+    small_block_header_type = bitcoin_data.ScashBlockHeaderType([
         ('version', pack.VarIntType()),
         ('previous_block', pack.PossiblyNoneType(0, pack.IntType(256))),
         ('timestamp', pack.IntType(32)),
         ('bits', bitcoin_data.FloatingIntegerType()),
         ('nonce', pack.IntType(32)),
+        ('rx_hash', pack.PossiblyNoneType(0, pack.IntType(256))),
     ])
     share_info_type = None
     share_type = None
@@ -688,11 +689,11 @@ def get_warnings(tracker, best_share, net, bitcoind_getinfo, bitcoind_work_value
             'An upgrade is likely necessary. Check http://p2pool.forre.st/ for more information.' % (
                 majority_desired_version, 100*desired_version_counts[majority_desired_version]/sum(desired_version_counts.itervalues())))
     
-    if bitcoind_getinfo['warnings'] != '':
-        if 'This is a pre-release test build' not in bitcoind_getinfo['warnings']:
-            res.append('(from bitcoind) %s' % (bitcoind_getinfo['warnings'],))
+    if bitcoind_getinfo.get('warnings', '') != '':
+        if 'This is a pre-release test build' not in bitcoind_getinfo.get('warnings', ''):
+            res.append('(from bitcoind) %s' % (bitcoind_getinfo.get('warnings', ''),))
     
-    version_warning = getattr(net, 'VERSION_WARNING', lambda v: None)(bitcoind_getinfo['version'])
+    version_warning = getattr(net, 'VERSION_WARNING', lambda v: None)(bitcoind_getinfo.get('version', 300400))
     if version_warning is not None:
         res.append(version_warning)
     
@@ -935,61 +936,30 @@ if 'BaseShare' in globals() and hasattr(BaseShare, 'should_punish_reason'):
         return _res
     BaseShare.should_punish_reason = _scash_wrapped_spr
 
-def _scash_heal_tracker_indices(_tr_obj):
-    try:
-        for _owner in (_tr_obj, getattr(_tr_obj, 'verified', None)):
-            if _owner is None:
-                continue
-            _it = getattr(_owner, 'items', {})
-            _rev = getattr(_owner, 'reverse', None)
-            if isinstance(_rev, dict):
-                for _rk in list(_rev.keys()):
-                    _vals = _rev.get(_rk)
-                    if not _vals:
-                        _rev.pop(_rk, None)
-                    else:
-                        _dead = [x for x in list(_vals) if x not in _it]
-                        for _dx in _dead:
-                            _vals.discard(_dx)
-                        if not _vals:
-                            _rev.pop(_rk, None)
-            _tails = getattr(_owner, 'tails', None)
-            if isinstance(_tails, dict):
-                for _tk in list(_tails.keys()):
-                    _hset = _tails.get(_tk)
-                    if not _hset:
-                        _tails.pop(_tk, None)
-                    else:
-                        _dead_h = [x for x in list(_hset) if x not in _it]
-                        for _dh in _dead_h:
-                            _hset.discard(_dh)
-                        if not _hset:
-                            _tails.pop(_tk, None)
-            _heads = getattr(_owner, 'heads', None)
-            if isinstance(_heads, dict):
-                for _hk in list(_heads.keys()):
-                    if _hk not in _it:
-                        _heads.pop(_hk, None)
-        _scash_flush_tracker_caches(_tr_obj)
-    except Exception:
-        pass
-
 if 'OkayTracker' in globals() and hasattr(OkayTracker, 'think'):
     _orig_scash_okay_think = getattr(OkayTracker, '_scash_orig_think', OkayTracker.think)
     OkayTracker._scash_orig_think = _orig_scash_okay_think
     def _scash_safe_okay_think(self, *args, **kwargs):
         try:
-            # Fast pre-guard: remove any empty tail buckets before max() in verified.tails
-            for _ow in (self, getattr(self, 'verified', None)):
-                _tl = getattr(_ow, 'tails', None)
-                if isinstance(_tl, dict):
-                    for _tk in list(_tl.keys()):
-                        if not _tl.get(_tk):
-                            _tl.pop(_tk, None)
             _res = _orig_scash_okay_think(self, *args, **kwargs)
-        except (KeyError, ValueError, AssertionError):
-            # Heal any dangling reverse/tails/heads pointers and stale delta/skiplist caches after 48h+ pruning
-            _scash_heal_tracker_indices(self)
+        except KeyError:
+            # Prune any dangling hash references in self.reverse / verified.reverse not present in self.items
+            try:
+                _it = getattr(self, 'items', {})
+                for _rev_owner in (self, getattr(self, 'verified', None)):
+                    _rev = getattr(_rev_owner, 'reverse', None)
+                    if isinstance(_rev, dict):
+                        for _rk in list(_rev.keys()):
+                            _vals = _rev.get(_rk)
+                            if _vals:
+                                _dead = [x for x in list(_vals) if x not in _it]
+                                for _dx in _dead:
+                                    _vals.discard(_dx)
+                                if not _vals:
+                                    _rev.pop(_rk, None)
+                _scash_flush_tracker_caches(self)
+            except Exception:
+                pass
             _res = _orig_scash_okay_think(self, *args, **kwargs)
         try:
             if isinstance(_res, tuple) and len(_res) == 4:

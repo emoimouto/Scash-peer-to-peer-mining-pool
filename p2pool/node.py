@@ -362,7 +362,6 @@ class Node(object):
         
         self.set_best_share()
 
-
 # --- Scash Clean Peer Disconnect Filter ---
 try:
     from twisted.internet import error as _scash_tw_err
@@ -375,14 +374,10 @@ try:
         def err(self, _stuff=None, _why=None, **kw):
             try:
                 f = _stuff if _stuff is not None else _scash_tw_fail.Failure()
-                from twisted.internet import defer as _scash_tw_def
                 if isinstance(f, _scash_tw_fail.Failure) and f.check(_scash_tw_err.ConnectionLost, _scash_tw_err.ConnectionDone):
                     return None
                 if isinstance(f, (_scash_tw_err.ConnectionLost, _scash_tw_err.ConnectionDone)):
                     return None
-                if isinstance(f, _scash_tw_fail.Failure) and f.check(_scash_tw_def.TimeoutError):
-                    if _why is None or 'ReplyMatcher' in str(f) or 'poll_header' in str(f):
-                        return None
             except Exception:
                 pass
             return self._inner.err(_stuff, _why, **kw)
@@ -442,16 +437,11 @@ try:
                                     _peers = getattr(_p2pn, 'peers', None) or {}
                                     if _bh is not None and _bh in _tr.items and _peers:
                                         _tip_sh = _tr.items[_bh]
-                                        _known_txs = getattr(getattr(self, 'known_txs_var', None), 'value', None) or {}
+                                        _wrapped_tip = [_tip_sh.as_share()]
                                         for _pr in list(_peers.values()):
                                             try:
-                                                if not getattr(_pr, 'connected2', True) or getattr(_pr, '_scash_disconnecting', False):
-                                                    continue
                                                 if getattr(_tip_sh, 'peer_addr', None) != getattr(_pr, 'addr', None):
-                                                    if hasattr(_pr, 'sendShares'):
-                                                        _pr.sendShares([_tip_sh], _tr, _known_txs, include_txs_with=[_bh])
-                                                    else:
-                                                        _pr.send_shares(shares=[_tip_sh.as_share()])
+                                                    _pr.send_shares(shares=_wrapped_tip)
                                             except Exception:
                                                 pass
                         except Exception:

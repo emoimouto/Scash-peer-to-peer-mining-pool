@@ -708,7 +708,6 @@ class Node(object):
             -math.log(max(3600, last_seen - first_seen))/math.log(max(3600, t - last_seen))*random.expovariate(1)
         )][:max_count]
 
-
 # --- Scash AutoMesh P2Pool Peer Discovery Hook ---
 try:
     _orig_scash_p2p_start = Node.start
@@ -735,27 +734,5 @@ try:
                 pass
             return _orig_scash_got_addr(self, addr, *args, **kwargs)
         Node.got_addr = _scash_safe_got_addr
-
-    if 'Protocol' in globals() and hasattr(Protocol, 'packetReceived') and hasattr(Protocol, 'disconnect'):
-        _orig_scash_proto_disc = getattr(Protocol, '_scash_orig_disconnect', Protocol.disconnect)
-        Protocol._scash_orig_disconnect = _orig_scash_proto_disc
-        def _scash_safe_proto_disconnect(self, *args, **kwargs):
-            self._scash_disconnecting = True
-            return _orig_scash_proto_disc(self, *args, **kwargs)
-        Protocol.disconnect = _scash_safe_proto_disconnect
-
-        _orig_scash_proto_pkt = getattr(Protocol, '_scash_orig_packetReceived', Protocol.packetReceived)
-        Protocol._scash_orig_packetReceived = _orig_scash_proto_pkt
-        def _scash_safe_proto_packetReceived(self, command, payload2):
-            # After handle_version() rejects a duplicate connection via self.disconnect(),
-            # p2protocol.dataReceiver() still drains trailing packets in the same TCP buffer
-            # with connected2=False. Drop them silently so we NEVER false-ban healthy peers!
-            if getattr(self, '_scash_disconnecting', False) or getattr(self, 'disconnecting', False):
-                return None
-            _tr = getattr(self, 'transport', None)
-            if _tr is not None and getattr(_tr, 'disconnecting', False):
-                return None
-            return _orig_scash_proto_pkt(self, command, payload2)
-        Protocol.packetReceived = _scash_safe_proto_packetReceived
 except Exception:
     pass
