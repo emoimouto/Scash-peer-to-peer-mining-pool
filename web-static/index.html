@@ -563,7 +563,7 @@
                         value="32"
                         class="w-full accent-orange-500 cursor-pointer"
                       />
-                      <div class="text-[10px] text-purple-300/75 mt-0.5">Tip: Leave full right for automatic optimal threads, or slide left anytime while gaming or browsing.</div>
+                      <div class="text-[10px] text-purple-300/75 mt-0.5">Tip: Auto starts at 50% threads so your node stays smooth. Slide right anytime for more hashrate, or left while gaming.</div>
                     </div>
 
                     <div class="flex items-center justify-between text-[11px] bg-[#140b23] px-2.5 py-1.5 rounded-lg border border-purple-500/30">
@@ -1170,17 +1170,19 @@
       if (!live.threadsEditedByUser) {
         const slider = document.getElementById('cpuThreadSlider');
         const maxT = Math.max(2, Number(ms.max_threads || 16));
+        const autoT = Math.max(1, Number(ms.auto_threads || Math.floor(maxT / 2)));
         if (slider) {
           slider.max = String(maxT);
-          slider.value = ms.custom_threads ? String(Math.min(maxT, Number(ms.threads || maxT))) : String(maxT);
+          slider.value = ms.custom_threads ? String(Math.min(maxT, Number(ms.threads || autoT))) : String(autoT);
         }
         document.getElementById('threadCountLabel').textContent = ms.custom_threads
           ? `${ms.threads} threads`
-          : (ms.running && ms.threads ? `${ms.threads} threads • Auto` : `${maxT} threads (Auto)`);
+          : (ms.running && ms.threads ? `${ms.threads} threads • Auto (50%)` : `${autoT} threads (Auto 50%)`);
       } else if (ms.running && !ms.custom_threads && ms.threads) {
         const slider = document.getElementById('cpuThreadSlider');
-        if (slider && Number(slider.value) >= Number(slider.max || 16)) {
-          document.getElementById('threadCountLabel').textContent = `${ms.threads} threads • Auto`;
+        const autoT = Math.max(1, Number(ms.auto_threads || Math.floor(Number(slider?.max || 16) / 2)));
+        if (slider && Number(slider.value) === autoT) {
+          document.getElementById('threadCountLabel').textContent = `${ms.threads} threads • Auto (50%)`;
         }
       }
       const msrNoteEl = document.getElementById('msrStatusNote');
@@ -1867,9 +1869,10 @@
       document.getElementById('cpuThreadSlider')?.addEventListener('input', e => {
         live.threadsEditedByUser = true;
         const maxV = Number(e.target.max || 32);
-        const curV = Number(e.target.value || maxV);
-        document.getElementById('threadCountLabel').textContent = curV >= maxV
-          ? `${maxV} threads (Auto)`
+        const autoV = Math.max(1, Number(live.miner?.auto_threads || Math.floor(maxV / 2)));
+        const curV = Number(e.target.value || autoV);
+        document.getElementById('threadCountLabel').textContent = curV === autoV
+          ? `${curV} threads (Auto 50%)`
           : `${curV} threads`;
         renderExternalMinerCmd();
       });
@@ -1901,8 +1904,9 @@
         }
         const sliderEl = document.getElementById('cpuThreadSlider');
         const maxSlider = Number(sliderEl?.max || 32);
-        const curSlider = Number(sliderEl?.value || maxSlider);
-        const threadsVal = curSlider >= maxSlider ? 'auto' : String(curSlider);
+        const autoSlider = Math.max(1, Number(live.miner?.auto_threads || Math.floor(maxSlider / 2)));
+        const curSlider = Number(sliderEl?.value || autoSlider);
+        const threadsVal = curSlider === autoSlider ? 'auto' : String(curSlider);
         const worker = (document.getElementById('setupWorkerName')?.value || 'kawaii_rig01').trim();
         const lp = document.getElementById('largePagesToggle')?.checked ? '1' : '0';
         const thParam = live.threadsEditedByUser ? `&threads=${encodeURIComponent(threadsVal)}` : '&threads=auto';

@@ -145,7 +145,8 @@ class LocalMinerController(object):
         self.wallet = ""
         self.worker = "kawaii_rig01"
         self.max_cpu_threads = max(1, int(multiprocessing.cpu_count() or 8))
-        self.threads = self.max_cpu_threads
+        self.auto_threads = max(1, self.max_cpu_threads // 2)
+        self.threads = self.auto_threads
         self.custom_threads = False
         self.active_threads = self.threads
         self.large_pages = True
@@ -170,16 +171,16 @@ class LocalMinerController(object):
                 w = (data.get("wallet") or "").strip()
                 self.wallet = w
                 self.worker = (data.get("worker") or "kawaii_rig01").strip()
-                # Migrate pre-v0.3.4 configs where cpu_count()//2 accidentally locked -t 8 custom_threads!
+                # Auto defaults to 50% threads (1 per physical core) so scashd + P2Pool never starve; user can turn it up.
                 if data.get("xmrig_autoconfig_v2"):
                     self.custom_threads = bool(data.get("custom_threads", False))
                     if self.custom_threads:
-                        self.threads = max(1, min(self.max_cpu_threads, int(data.get("threads", self.max_cpu_threads))))
+                        self.threads = max(1, min(self.max_cpu_threads, int(data.get("threads", self.auto_threads))))
                     else:
-                        self.threads = self.max_cpu_threads
+                        self.threads = self.auto_threads
                 else:
                     self.custom_threads = False
-                    self.threads = self.max_cpu_threads
+                    self.threads = self.auto_threads
                 self.active_threads = self.threads
                 self.large_pages = bool(data.get("large_pages", True))
             except Exception:
@@ -192,18 +193,18 @@ class LocalMinerController(object):
             self.wallet = wallet.strip()
         if threads is not None and _xm_str(threads).strip() != "":
             t_raw = _xm_str(threads).strip().lower()
-            if t_raw in ("auto", "max", "default", "0", "-1"):
+            if t_raw in ("auto", "default", "0", "-1"):
                 self.custom_threads = False
-                self.threads = self.max_cpu_threads
-                self.active_threads = self.max_cpu_threads
+                self.threads = self.auto_threads
+                self.active_threads = self.auto_threads
             else:
                 try:
-                    t_val = int(t_raw)
-                    if t_val >= self.max_cpu_threads:
+                    t_val = max(1, min(self.max_cpu_threads, int(t_raw)))
+                    if t_val == self.auto_threads:
                         self.custom_threads = False
-                        self.threads = self.max_cpu_threads
-                        self.active_threads = self.max_cpu_threads
-                    elif t_val > 0:
+                        self.threads = self.auto_threads
+                        self.active_threads = self.auto_threads
+                    else:
                         self.threads = t_val
                         self.active_threads = t_val
                         self.custom_threads = True
@@ -246,11 +247,11 @@ class LocalMinerController(object):
             "huge-pages": bool(self.large_pages),
             "huge-pages-jit": bool(self.large_pages),
             "hw-aes": None,
-            "priority": None,
+            "priority": 1,
             "memory-pool": bool(self.large_pages),
             "yield": True,
             "asm": True,
-            "max-threads-hint": 100,
+            "max-threads-hint": 100 if self.custom_threads else 50,
         }
         cfg = {
             "autosave": False,
@@ -515,7 +516,7 @@ class LocalMinerController(object):
 
         kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "cwd": bin_dir}
         if platform.system() == "Windows":
-            kwargs["creationflags"] = 0x08000000 | 0x00000020  # CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS (never inherit BELOW_NORMAL from PyPy!)
+            kwargs["creationflags"] = 0x08000000 | 0x00004000  # CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS (never starve scashd/P2Pool)
         _enable_os_hugepages_privilege(self.large_pages)
         repaired_wr0 = _repair_stale_windows_winring0_service(bin_dir)
         try:
@@ -530,7 +531,7 @@ class LocalMinerController(object):
             if repaired_wr0:
                 self._append_log("[Miner] Repaired stale Windows WinRing0_1_2_0 driver path from an older folder.")
             self.process = subprocess.Popen(cmd, **kwargs)
-            mode_desc = ("%d threads" % self.threads) if self.custom_threads else "Auto Optimal L2/L3 Cache + MSR + HugePages"
+            mode_desc = ("%d threads" % self.threads) if self.custom_threads else ("Auto 50%% (%d threads + MSR + HugePages)" % self.auto_threads)
             self._append_log("[Miner] Launched %s (%s) -> 127.0.0.1:%d" % (os.path.basename(binary), mode_desc, self.stratum_port))
             t = threading.Thread(target=self._reader_thread, args=(self.process,))
             t.daemon = True
@@ -633,6 +634,7 @@ class LocalMinerController(object):
             "wallet": self.wallet,
             "worker": self.worker,
             "threads": act_th,
+            "auto_threads": self.auto_threads,
             "custom_threads": self.custom_threads,
             "max_threads": multiprocessing.cpu_count() or 16,
             "large_pages": self.large_pages,
